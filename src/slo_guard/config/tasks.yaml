@@ -1,0 +1,36 @@
+map_slos_task:
+  description: >
+    Analyze the provided Grade 11 Computer Science chapter text below and extract
+    between 3 and 10 distinct, testable Student Learning Outcomes (SLOs).
+    Assign each SLO a unique code (e.g., CS11-SLO01) and a Bloom's level
+    (Remember, Understand, Apply, or Analyze).
+    CHAPTER TEXT:
+    {chapter_text}
+  expected_output: >
+    A structured SLOMapOutput object containing the chapter title and validated SLO list.
+  agent: slo_mapper
+
+draft_assessment_task:
+  description: >
+    Using ONLY the extracted SLOs and chapter text, generate:
+    - {mcq_count} MCQs (4 options each, 0-based correct_option_index, English rationale, Urdu remedial hint)
+    - {short_count} Short Questions (3 marks each, bulleted marking scheme)
+    - {long_count} Long Question (8 marks, detailed step-by-step marking rubric)
+    - A 1-paragraph Urdu remedial summary of key concepts.
+    If prior audit flags exist, fix every flagged defect:
+    {audit_feedback}
+  expected_output: >
+    A complete AssessmentPack object with accurate total_marks and 100% valid slo_code references.
+  agent: paper_architect
+
+audit_assessment_task:
+  description: >
+    Independently solve every MCQ and verify every subjective marking scheme against
+    the chapter text and SLO map. Mark severity as CRITICAL if:
+    1. An MCQ's correct_option_index is factually wrong or ambiguous.
+    2. Any question references a non-existent slo_code or out-of-chapter concept.
+    3. Code snippets, truth tables, or binary/logic calculations contain errors.
+    Set passed=True ONLY if zero CRITICAL flags exist.
+  expected_output: >
+    An AuditReport object detailing SLO coverage percentage, accuracy score, flags, and sign-off notes.
+  agent: pedagogue_auditor

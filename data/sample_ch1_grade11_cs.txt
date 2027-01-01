@@ -1,0 +1,8 @@
+﻿Chapter 1: Software Development Life Cycle (SDLC) & Problem Solving
+Problem analysis defines inputs, expected outputs, constraints, and edge cases before coding.
+Algorithms are finite, unambiguous step-by-step instructions to solve a problem.
+Flowcharts represent algorithm control flow visually using ovals (start/end), parallelograms (input/output), rectangles (process), and diamonds (decisions).
+SDLC phases: Requirement Analysis, System Design, Implementation (Coding), Testing & Verification, Deployment, and Maintenance.
+Verification checks whether the software meets specifications ("building the product right").
+Validation checks whether the software satisfies the user's real need ("building the right product").
+Debugging locates and fixes syntax, runtime, and logical errors; logical errors are hardest to detect because the program still runs.
