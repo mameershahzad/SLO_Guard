@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
@@ -262,7 +263,15 @@ def _build_docx_export(bundle: Dict[str, Any], teacher_notes: str) -> bytes:
 
 def _pdf_safe_text(text: Any) -> str:
     raw = str(text or "").replace("—", "-").replace("–", "-").replace("•", "*")
-    return raw.encode("latin-1", errors="replace").decode("latin-1")
+    ascii_safe = raw.encode("latin-1", errors="replace").decode("latin-1")
+    return re.sub(r"(\S{45})", r"\1 ", ascii_safe)
+
+
+def _pdf_write_block(pdf: FPDF, text: str, h: float = 5.5, gap: float = 1.5) -> None:
+    pdf.set_x(pdf.l_margin)
+    pdf.multi_cell(w=pdf.epw, h=h, text=_pdf_safe_text(text))
+    if gap:
+        pdf.ln(gap)
 
 
 def _build_pdf_export(bundle: Dict[str, Any], teacher_notes: str) -> bytes:
@@ -275,93 +284,107 @@ def _build_pdf_export(bundle: Dict[str, Any], teacher_notes: str) -> bytes:
     pdf.add_page()
 
     pdf.set_font("Helvetica", "B", 15)
-    pdf.multi_cell(
-        0,
-        8,
-        _pdf_safe_text(
-            f"SLO-Guard Assessment Pack: {pack.get('chapter_title', 'Grade 11 Computer Science')}"
-        ),
+    _pdf_write_block(
+        pdf,
+        f"SLO-Guard Assessment Pack: {pack.get('chapter_title', 'Grade 11 Computer Science')}",
+        h=8,
+        gap=1,
     )
     pdf.set_font("Helvetica", "", 10)
-    pdf.multi_cell(
-        0,
-        6,
-        _pdf_safe_text(
-            f"Status: {bundle.get('final_status', 'DRAFT')}  |  Total Marks: {pack.get('total_marks', 0)}"
-        ),
+    _pdf_write_block(
+        pdf,
+        f"Status: {bundle.get('final_status', 'DRAFT')}  |  Total Marks: {pack.get('total_marks', 0)}",
+        h=6,
+        gap=4,
     )
-    pdf.ln(4)
 
     pdf.set_font("Helvetica", "B", 12)
-    pdf.cell(0, 7, "1. Mapped Student Learning Outcomes (SLOs)", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(
+        w=pdf.epw,
+        h=7,
+        text="1. Mapped Student Learning Outcomes (SLOs)",
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
     pdf.set_font("Helvetica", "", 10)
     for slo in slo_map.get("slos", []):
-        pdf.multi_cell(
-            0,
-            5.5,
-            _pdf_safe_text(
-                f"- {slo.get('slo_code')} ({slo.get('bloom_level')}): {slo.get('statement')}"
-            ),
+        _pdf_write_block(
+            pdf,
+            f"- {slo.get('slo_code')} ({slo.get('bloom_level')}): {slo.get('statement')}",
+            h=5.5,
+            gap=1,
         )
-    pdf.ln(3)
+    pdf.ln(2)
 
     pdf.set_font("Helvetica", "B", 12)
-    pdf.cell(0, 7, "2. Multiple Choice Questions (MCQs)", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(
+        w=pdf.epw,
+        h=7,
+        text="2. Multiple Choice Questions (MCQs)",
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
     for mcq in pack.get("mcqs", []):
         options = mcq.get("options", [])
         correct_idx = int(mcq.get("correct_option_index", 0) or 0)
         correct_label = options[correct_idx] if 0 <= correct_idx < len(options) else "N/A"
 
         pdf.set_font("Helvetica", "B", 10)
-        pdf.multi_cell(
-            0,
-            5.5,
-            _pdf_safe_text(
-                f"Q{mcq.get('id')}. [{mcq.get('slo_code')} | {mcq.get('bloom_level')}] {mcq.get('question_en')}"
-            ),
+        _pdf_write_block(
+            pdf,
+            f"Q{mcq.get('id')}. [{mcq.get('slo_code')} | {mcq.get('bloom_level')}] {mcq.get('question_en')}",
+            h=5.5,
+            gap=0.5,
         )
         pdf.set_font("Helvetica", "", 10)
         for i, opt in enumerate(options):
-            pdf.multi_cell(0, 5, _pdf_safe_text(f"    {chr(65 + i)}. {opt}"))
+            _pdf_write_block(pdf, f"    {chr(65 + i)}. {opt}", h=5, gap=0.5)
         pdf.set_font("Helvetica", "I", 9.5)
-        pdf.multi_cell(
-            0,
-            5,
-            _pdf_safe_text(
-                f"    Answer: {chr(65 + correct_idx)}. {correct_label} | Rationale: {mcq.get('explanation_en', '')}"
-            ),
+        _pdf_write_block(
+            pdf,
+            f"    Answer: {chr(65 + correct_idx)}. {correct_label} | Rationale: {mcq.get('explanation_en', '')}",
+            h=5,
+            gap=2,
         )
-        pdf.ln(2)
 
     pdf.set_font("Helvetica", "B", 12)
-    pdf.cell(0, 7, "3. Subjective Questions & Marking Rubrics", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(
+        w=pdf.epw,
+        h=7,
+        text="3. Subjective Questions & Marking Rubrics",
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
     for q in pack.get("subjective_questions", []):
         pdf.set_font("Helvetica", "B", 10)
-        pdf.multi_cell(
-            0,
-            5.5,
-            _pdf_safe_text(
-                f"Q{q.get('id')} ({q.get('question_type')} - {q.get('marks')} Marks | {q.get('slo_code')}): {q.get('question_en', '')}"
-            ),
+        _pdf_write_block(
+            pdf,
+            f"Q{q.get('id')} ({q.get('question_type')} - {q.get('marks')} Marks | {q.get('slo_code')}): {q.get('question_en', '')}",
+            h=5.5,
+            gap=0.5,
         )
         pdf.set_font("Helvetica", "", 10)
         for step in q.get("marking_scheme", []):
-            pdf.multi_cell(0, 5, _pdf_safe_text(f"  - {step}"))
+            _pdf_write_block(pdf, f"  - {step}", h=5, gap=0.5)
         pdf.set_font("Helvetica", "I", 9.5)
-        pdf.multi_cell(0, 5, _pdf_safe_text(f"  Model Answer: {q.get('model_answer', '')}"))
-        pdf.ln(2)
+        _pdf_write_block(pdf, f"  Model Answer: {q.get('model_answer', '')}", h=5, gap=2)
 
     pdf.set_font("Helvetica", "B", 12)
-    pdf.cell(0, 7, "4. Audit & Teacher Sign-Off", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(
+        w=pdf.epw,
+        h=7,
+        text="4. Audit & Teacher Sign-Off",
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
     pdf.set_font("Helvetica", "", 10)
-    pdf.multi_cell(
-        0,
-        5.5,
-        _pdf_safe_text(
-            f"Audit Passed: {audit.get('passed')} | SLO Coverage: {audit.get('slo_coverage_pct', 0)}% | "
-            f"Accuracy Score: {audit.get('accuracy_score', 0)} / 10\n"
-            f"Teacher Sign-Off Notes: {teacher_notes or audit.get('teacher_signoff_notes', '')}"
-        ),
+    _pdf_write_block(
+        pdf,
+        f"Audit Passed: {audit.get('passed')} | SLO Coverage: {audit.get('slo_coverage_pct', 0)}% | "
+        f"Accuracy Score: {audit.get('accuracy_score', 0)} / 10\n"
+        f"Teacher Sign-Off Notes: {teacher_notes or audit.get('teacher_signoff_notes', '')}",
+        h=5.5,
+        gap=0,
     )
 
     return bytes(pdf.output())
@@ -597,7 +620,13 @@ def main() -> None:
         )
         markdown_doc = _build_markdown_export(bundle, teacher_notes)
         docx_bytes = _build_docx_export(bundle, teacher_notes)
-        pdf_bytes = _build_pdf_export(bundle, teacher_notes)
+
+        pdf_bytes: bytes | None = None
+        pdf_error: str | None = None
+        try:
+            pdf_bytes = _build_pdf_export(bundle, teacher_notes)
+        except Exception as exc:
+            pdf_error = str(exc)
 
         col_docx, col_pdf, col_md = st.columns(3)
         with col_docx:
@@ -610,13 +639,21 @@ def main() -> None:
                 use_container_width=True,
             )
         with col_pdf:
-            st.download_button(
-                label="Download PDF (.pdf)",
-                data=pdf_bytes,
-                file_name="slo_guard_assessment_pack.pdf",
-                mime="application/pdf",
-                use_container_width=True,
-            )
+            if pdf_bytes is not None:
+                st.download_button(
+                    label="Download PDF (.pdf)",
+                    data=pdf_bytes,
+                    file_name="slo_guard_assessment_pack.pdf",
+                    mime="application/pdf",
+                    use_container_width=True,
+                )
+            else:
+                st.button(
+                    "PDF Export Unavailable",
+                    disabled=True,
+                    use_container_width=True,
+                    help=pdf_error or "PDF generation failed",
+                )
         with col_md:
             st.download_button(
                 label="Download Markdown (.md)",
@@ -625,6 +662,9 @@ def main() -> None:
                 mime="text/markdown",
                 use_container_width=True,
             )
+
+        if pdf_error:
+            st.caption(f"PDF fallback note: {pdf_error}")
 
         st.code(markdown_doc, language="markdown")
 
