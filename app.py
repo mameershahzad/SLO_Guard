@@ -6,16 +6,19 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 import streamlit as st
+from docx import Document
+from docx.shared import Pt
 from dotenv import load_dotenv
+from fpdf import FPDF
 from google import genai
 from google.genai import types
 from pypdf import PdfReader
 
 load_dotenv()
 
-for key in ("GEMINI_API_KEY", "MODEL", "AUDITOR_MODEL"):
-    if key in st.secrets and not os.getenv(key):
-        os.environ[key] = str(st.secrets[key])
+for _secret_key in ("GEMINI_API_KEY", "MODEL", "AUDITOR_MODEL"):
+    if _secret_key in st.secrets and not os.getenv(_secret_key):
+        os.environ[_secret_key] = str(st.secrets[_secret_key])
 
 ROOT = Path(__file__).resolve().parent
 SRC_DIR = ROOT / "src"
@@ -58,7 +61,7 @@ def _load_last_run() -> Dict[str, Any] | None:
 def _ocr_image_bytes(image_bytes: bytes, mime_type: str, model_id: str) -> str:
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
-        raise ValueError("GEMINI_API_KEY is missing in .env.")
+        raise ValueError("GEMINI_API_KEY is missing in .env or Streamlit Secrets.")
 
     client = genai.Client(api_key=api_key)
     try:
@@ -161,6 +164,207 @@ def _build_markdown_export(bundle: Dict[str, Any], teacher_notes: str) -> str:
         ]
     )
     return "\n".join(lines)
+
+
+def _build_docx_export(bundle: Dict[str, Any], teacher_notes: str) -> bytes:
+    pack = bundle.get("assessment_pack") or {}
+    slo_map = bundle.get("slo_map") or {}
+    audit = bundle.get("audit_report") or {}
+
+    doc = Document()
+    normal_style = doc.styles["Normal"]
+    normal_style.font.name = "Calibri"
+    normal_style.font.size = Pt(11)
+
+    doc.add_heading(
+        f"SLO-Guard Assessment Pack: {pack.get('chapter_title', 'Grade 11 Computer Science')}",
+        level=0,
+    )
+    meta = doc.add_paragraph()
+    meta.add_run("Status: ").bold = True
+    meta.add_run(f"{bundle.get('final_status', 'DRAFT')}   |   ")
+    meta.add_run("Total Marks: ").bold = True
+    meta.add_run(str(pack.get("total_marks", 0)))
+
+    doc.add_heading("1. Mapped Student Learning Outcomes (SLOs)", level=1)
+    slos = slo_map.get("slos", [])
+    if slos:
+        table = doc.add_table(rows=1, cols=3)
+        table.style = "Table Grid"
+        hdr = table.rows[0].cells
+        hdr[0].text = "SLO Code"
+        hdr[1].text = "Bloom Level"
+        hdr[2].text = "Statement"
+        for slo in slos:
+            row = table.add_row().cells
+            row[0].text = str(slo.get("slo_code", ""))
+            row[1].text = str(slo.get("bloom_level", ""))
+            row[2].text = str(slo.get("statement", ""))
+
+    doc.add_heading("2. Multiple Choice Questions (MCQs)", level=1)
+    for mcq in pack.get("mcqs", []):
+        options = mcq.get("options", [])
+        correct_idx = int(mcq.get("correct_option_index", 0) or 0)
+        correct_label = options[correct_idx] if 0 <= correct_idx < len(options) else "N/A"
+
+        q_para = doc.add_paragraph()
+        q_para.add_run(
+            f"Q{mcq.get('id')}. [{mcq.get('slo_code')} | {mcq.get('bloom_level')}] "
+        ).bold = True
+        q_para.add_run(str(mcq.get("question_en", "")))
+
+        for i, opt in enumerate(options):
+            doc.add_paragraph(f"{chr(65 + i)}. {opt}", style="List Bullet")
+
+        ans_para = doc.add_paragraph()
+        ans_para.add_run("Answer Key: ").bold = True
+        ans_para.add_run(f"{chr(65 + correct_idx)}. {correct_label}\n")
+        ans_para.add_run("Rationale: ").bold = True
+        ans_para.add_run(f"{mcq.get('explanation_en', '')}\n")
+        ans_para.add_run("Urdu Remedial Hint: ").bold = True
+        ans_para.add_run(str(mcq.get("remedial_hint_ur", "")))
+
+    doc.add_heading("3. Subjective Questions & Marking Rubrics", level=1)
+    for q in pack.get("subjective_questions", []):
+        doc.add_heading(
+            f"Q{q.get('id')} ({q.get('question_type')} — {q.get('marks')} Marks | {q.get('slo_code')})",
+            level=2,
+        )
+        doc.add_paragraph(str(q.get("question_en", "")))
+
+        ms_hdr = doc.add_paragraph()
+        ms_hdr.add_run("Marking Scheme:").bold = True
+        for step in q.get("marking_scheme", []):
+            doc.add_paragraph(str(step), style="List Bullet")
+
+        ma_para = doc.add_paragraph()
+        ma_para.add_run("Model Answer: ").bold = True
+        ma_para.add_run(str(q.get("model_answer", "")))
+
+    doc.add_heading("4. Bilingual Remedial Summary (Urdu)", level=1)
+    doc.add_paragraph(str(pack.get("remedial_summary_ur", "")))
+
+    doc.add_heading("5. Audit & Teacher Sign-Off", level=1)
+    sign_para = doc.add_paragraph()
+    sign_para.add_run("Audit Passed: ").bold = True
+    sign_para.add_run(f"{audit.get('passed')}\n")
+    sign_para.add_run("SLO Coverage: ").bold = True
+    sign_para.add_run(f"{audit.get('slo_coverage_pct', 0)}%\n")
+    sign_para.add_run("Accuracy Score: ").bold = True
+    sign_para.add_run(f"{audit.get('accuracy_score', 0)} / 10\n")
+    sign_para.add_run("Teacher Sign-Off Notes: ").bold = True
+    sign_para.add_run(str(teacher_notes or audit.get("teacher_signoff_notes", "")))
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+def _pdf_safe_text(text: Any) -> str:
+    raw = str(text or "").replace("—", "-").replace("–", "-").replace("•", "*")
+    return raw.encode("latin-1", errors="replace").decode("latin-1")
+
+
+def _build_pdf_export(bundle: Dict[str, Any], teacher_notes: str) -> bytes:
+    pack = bundle.get("assessment_pack") or {}
+    slo_map = bundle.get("slo_map") or {}
+    audit = bundle.get("audit_report") or {}
+
+    pdf = FPDF()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.add_page()
+
+    pdf.set_font("Helvetica", "B", 15)
+    pdf.multi_cell(
+        0,
+        8,
+        _pdf_safe_text(
+            f"SLO-Guard Assessment Pack: {pack.get('chapter_title', 'Grade 11 Computer Science')}"
+        ),
+    )
+    pdf.set_font("Helvetica", "", 10)
+    pdf.multi_cell(
+        0,
+        6,
+        _pdf_safe_text(
+            f"Status: {bundle.get('final_status', 'DRAFT')}  |  Total Marks: {pack.get('total_marks', 0)}"
+        ),
+    )
+    pdf.ln(4)
+
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.cell(0, 7, "1. Mapped Student Learning Outcomes (SLOs)", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("Helvetica", "", 10)
+    for slo in slo_map.get("slos", []):
+        pdf.multi_cell(
+            0,
+            5.5,
+            _pdf_safe_text(
+                f"- {slo.get('slo_code')} ({slo.get('bloom_level')}): {slo.get('statement')}"
+            ),
+        )
+    pdf.ln(3)
+
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.cell(0, 7, "2. Multiple Choice Questions (MCQs)", new_x="LMARGIN", new_y="NEXT")
+    for mcq in pack.get("mcqs", []):
+        options = mcq.get("options", [])
+        correct_idx = int(mcq.get("correct_option_index", 0) or 0)
+        correct_label = options[correct_idx] if 0 <= correct_idx < len(options) else "N/A"
+
+        pdf.set_font("Helvetica", "B", 10)
+        pdf.multi_cell(
+            0,
+            5.5,
+            _pdf_safe_text(
+                f"Q{mcq.get('id')}. [{mcq.get('slo_code')} | {mcq.get('bloom_level')}] {mcq.get('question_en')}"
+            ),
+        )
+        pdf.set_font("Helvetica", "", 10)
+        for i, opt in enumerate(options):
+            pdf.multi_cell(0, 5, _pdf_safe_text(f"    {chr(65 + i)}. {opt}"))
+        pdf.set_font("Helvetica", "I", 9.5)
+        pdf.multi_cell(
+            0,
+            5,
+            _pdf_safe_text(
+                f"    Answer: {chr(65 + correct_idx)}. {correct_label} | Rationale: {mcq.get('explanation_en', '')}"
+            ),
+        )
+        pdf.ln(2)
+
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.cell(0, 7, "3. Subjective Questions & Marking Rubrics", new_x="LMARGIN", new_y="NEXT")
+    for q in pack.get("subjective_questions", []):
+        pdf.set_font("Helvetica", "B", 10)
+        pdf.multi_cell(
+            0,
+            5.5,
+            _pdf_safe_text(
+                f"Q{q.get('id')} ({q.get('question_type')} - {q.get('marks')} Marks | {q.get('slo_code')}): {q.get('question_en', '')}"
+            ),
+        )
+        pdf.set_font("Helvetica", "", 10)
+        for step in q.get("marking_scheme", []):
+            pdf.multi_cell(0, 5, _pdf_safe_text(f"  - {step}"))
+        pdf.set_font("Helvetica", "I", 9.5)
+        pdf.multi_cell(0, 5, _pdf_safe_text(f"  Model Answer: {q.get('model_answer', '')}"))
+        pdf.ln(2)
+
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.cell(0, 7, "4. Audit & Teacher Sign-Off", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("Helvetica", "", 10)
+    pdf.multi_cell(
+        0,
+        5.5,
+        _pdf_safe_text(
+            f"Audit Passed: {audit.get('passed')} | SLO Coverage: {audit.get('slo_coverage_pct', 0)}% | "
+            f"Accuracy Score: {audit.get('accuracy_score', 0)} / 10\n"
+            f"Teacher Sign-Off Notes: {teacher_notes or audit.get('teacher_signoff_notes', '')}"
+        ),
+    )
+
+    return bytes(pdf.output())
 
 
 def main() -> None:
@@ -301,7 +505,7 @@ def main() -> None:
     c4.metric("Accuracy Score", f"{float(audit.get('accuracy_score', 0) or 0):.1f} / 10")
 
     tab_audit, tab_mcq, tab_rubric, tab_export = st.tabs(
-        ["Audit Flags & SLOs", "Edit MCQs", "Edit Rubrics & Urdu", "Export Markdown"]
+        ["Audit Flags & SLOs", "Edit MCQs", "Edit Rubrics & Urdu", "Export Pack (DOCX / PDF / MD)"]
     )
 
     with tab_audit:
@@ -392,13 +596,36 @@ def main() -> None:
             key="teacher_notes",
         )
         markdown_doc = _build_markdown_export(bundle, teacher_notes)
-        st.download_button(
-            label="Download Assessment Pack (.md)",
-            data=markdown_doc.encode("utf-8"),
-            file_name="slo_guard_assessment_pack.md",
-            mime="text/markdown",
-            type="primary",
-        )
+        docx_bytes = _build_docx_export(bundle, teacher_notes)
+        pdf_bytes = _build_pdf_export(bundle, teacher_notes)
+
+        col_docx, col_pdf, col_md = st.columns(3)
+        with col_docx:
+            st.download_button(
+                label="Download Word (.docx)",
+                data=docx_bytes,
+                file_name="slo_guard_assessment_pack.docx",
+                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                type="primary",
+                use_container_width=True,
+            )
+        with col_pdf:
+            st.download_button(
+                label="Download PDF (.pdf)",
+                data=pdf_bytes,
+                file_name="slo_guard_assessment_pack.pdf",
+                mime="application/pdf",
+                use_container_width=True,
+            )
+        with col_md:
+            st.download_button(
+                label="Download Markdown (.md)",
+                data=markdown_doc.encode("utf-8"),
+                file_name="slo_guard_assessment_pack.md",
+                mime="text/markdown",
+                use_container_width=True,
+            )
+
         st.code(markdown_doc, language="markdown")
 
 
