@@ -13,6 +13,10 @@ from pypdf import PdfReader
 
 load_dotenv()
 
+for key in ("GEMINI_API_KEY", "MODEL", "AUDITOR_MODEL"):
+    if key in st.secrets and not os.getenv(key):
+        os.environ[key] = str(st.secrets[key])
+
 ROOT = Path(__file__).resolve().parent
 SRC_DIR = ROOT / "src"
 if str(SRC_DIR) not in sys.path:
